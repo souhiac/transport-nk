@@ -1,25 +1,61 @@
 # Souhi Transport for Nukkit
 
-Encrypted TCP backend for Cloudburst Nukkit. It uses the same Transport v2 wire protocol as [Waterdog](https://github.com/souhiac/transport-wd) and forwards Bedrock packets into Nukkit's `Network.processBatch` and `Player.handleDataPacket` pipeline.
+`transport-nk` is the Nukkit backend for Souhi's shared Transport v2 protocol. It replaces the RakNet path between WaterdogPE and Nukkit with an authenticated TCP connection and sends Bedrock batches through Nukkit's normal network and player packet handlers.
+
+> The protocol is shared with [`transport-wd`](https://github.com/souhiac/transport-wd), [`transport-pm`](https://github.com/souhiac/transport-pm), and [`transport-pnx`](https://github.com/souhiac/transport-pnx). Configure the same secret key on WaterdogPE and Nukkit.
 
 ## Architecture
 
-Waterdog opens a TCP connection to this plugin. The plugin checks the v2 authenticated handshake, derives directional ChaCha20-Poly1305 keys, then accepts the forwarded login metadata. It builds Nukkit's self-signed Bedrock login from that metadata and queues it through Nukkit's ordinary player/session processing. Authenticated Transport is the trust boundary; keep the TCP endpoint private to Waterdog and use `xbox-auth=false` on the backend.
+```mermaid
+flowchart LR
+    C[Bedrock client] --> W[WaterdogPE<br/>transport-wd]
+    W <-->|TCP + encrypted Transport v2| T[transport-nk]
+    T --> N[Nukkit Network.processBatch]
+    N --> S[Nukkit Player session and packet handlers]
+```
 
-The plugin registers an Nukkit `AdvancedSourceInterface` and `NetworkPlayerSession`. By default it shuts down Nukkit's native NetherNet listener, so this backend only accepts players through Transport. Set `disable-native-network: false` only if you intentionally want both entry paths.
+```mermaid
+sequenceDiagram
+    participant W as WaterdogPE
+    participant T as Transport Nukkit
+    participant N as Nukkit Network and Player session
+    W->>T: TCP connect + v2 handshake
+    T-->>W: Authenticated handshake response
+    W->>T: Encrypted forwarded login metadata
+    T->>N: Construct and queue Nukkit login
+    W->>T: Encrypted ForwardPacket(compressed batch)
+    T->>N: Network.processBatch, then Player.handleDataPacket
+    N-->>T: Outgoing compressed Bedrock batch
+    T-->>W: Encrypted ForwardPacket
+```
 
-## Transport v2
+Each TCP connection has its own Transport encryption state and Nukkit player session. The plugin implements Nukkit's `AdvancedSourceInterface` and `NetworkPlayerSession`. It authenticates the proxy before accepting login metadata, builds Nukkit's self-signed login from that trusted metadata, and queues decoded packets for Nukkit's normal player handlers.
 
-The packet IDs, handshake transcript, HMAC-SHA-256 proof, HKDF-SHA-256 derivation, direction-specific ChaCha20-Poly1305 encryption, login metadata, batches, disconnects, and latency packets match `transport-wd` and `transport-pnx`. The default maximum plaintext frame is 2 MiB; the length decoder includes the 24-byte AEAD overhead.
+The plugin disables Nukkit's native Bedrock interface by default, leaving WaterdogPE as the backend's only client entry point. Set `disable-native-network: false` only when direct native connections are intentional. Because the forwarded login is self-signed, set `xbox-auth=false` on Nukkit and keep the TCP listener private to WaterdogPE.
 
-Waterdog must use Zlib or no compression for this backend. Keep `use-zstd: false` in the Waterdog Transport configuration. Zstd is not supported by this plugin. Snappy batches are normalized to Zlib by Waterdog's Transport codec.
+## Transport v2 protocol
+
+| ID | Packet | Direction | Payload |
+|---:|---|---|---|
+| `0x01` | `LoginPacket` | WaterdogPE → Nukkit | Player IP and port, protocol, XUID, username, compressed client data |
+| `0x02` | `DisconnectPacket` | Both | UTF-8 reason |
+| `0x03` | `ForwardPacket` | Both | One compressed Bedrock batch |
+| `0x04` | `HandshakePacket` | WaterdogPE → Nukkit | Version, capabilities, 16-byte nonce, HMAC-SHA-256 proof |
+| `0x05` | `LatencyPacket` | Both | Timestamp and latency fields |
+| `0x08` | `HandshakeResponsePacket` | Nukkit → WaterdogPE | Version, capabilities, both nonces, HMAC-SHA-256 proof |
+
+The handshake authenticates both peers before login metadata is accepted. HKDF-SHA-256 derives separate keys for each direction. ChaCha20-Poly1305 authenticates each frame with a direction-bound sequence number; replayed, reordered, truncated, or modified frames close the affected connection. The shared secret is never sent over TCP.
+
+## Compression
+
+`ForwardPacket` carries the Bedrock batch with its compression prefix and payload. The transport layer preserves the batch; Nukkit's normal network path decodes it and dispatches its packets. Use Zlib or no compression with this backend and set `use-zstd: false` in WaterdogPE's Transport configuration. Zstandard batches are not supported by this Nukkit backend.
 
 ## Configuration
 
 On first start, edit `plugins/SouhiTransport/config.yml`:
 
 ```yaml
-secret-key: "same value as Waterdog Transport; do not commit it"
+secret-key: ""
 bind-address: "127.0.0.1"
 port: 19140
 max-frame-bytes: 2097152
@@ -28,9 +64,9 @@ tcp-no-delay: true
 disable-native-network: true
 ```
 
-The plugin refuses to start with an empty or placeholder key. It never generates or logs the shared secret. Use the same `max-frame-bytes` value on Waterdog. For a remote proxy, bind to a private interface and firewall the port so only Waterdog can connect.
+Set `secret-key` to the existing key configured in WaterdogPE's Transport plugin. The plugin refuses to start with an empty or placeholder key and never generates or logs one. Keep the configured frame limit within 1 KiB to 2 MiB and restrict the listener to WaterdogPE.
 
-Add a TCP backend entry to Waterdog's `servers` map:
+Add Nukkit to WaterdogPE's `servers` map as a TCP backend:
 
 ```yaml
 nukkit:
@@ -38,7 +74,7 @@ nukkit:
   server_type: tcp
 ```
 
-Make it the default by listing `nukkit` first in `listener.priorities`, while retaining the existing PNX entry as the next priority:
+To make Nukkit the default destination, put it first in `listener.priorities` and keep PNX as the next option if it should remain available:
 
 ```yaml
 listener:
@@ -47,26 +83,32 @@ listener:
     - powernukkitx
 ```
 
-Players can also switch with Waterdog's `/server nukkit` command. The Waterdog process must load the entry before it can route connections.
+Players can also switch with WaterdogPE's `/server nukkit` command. WaterdogPE must load the server entry before it can route connections.
 
 ## Installation
 
-1. Build the plugin and copy `build/libs/transport-nk-<version>.jar` to Nukkit's `plugins/` directory.
-2. Start Nukkit once, then set the plugin key to Waterdog's existing `secret-key` and configure a free TCP port.
-3. Set `xbox-auth=false` in `server.properties`. Restrict access to the Nukkit host and TCP port to Waterdog.
-4. Add the Nukkit TCP backend to Waterdog. Keep Waterdog's `use-zstd` disabled.
-5. Restart Nukkit to load plugin configuration. Do not expose the backend listener to public clients.
+1. Build the plugin and copy `build/libs/transport-nk-<version>.jar` into Nukkit's `plugins/` directory.
+2. Start Nukkit once, then set the plugin's `secret-key` to the existing WaterdogPE key.
+3. Set `xbox-auth=false` in `server.properties` and keep the Nukkit TCP port private to WaterdogPE.
+4. Add the TCP server entry and matching secret key to WaterdogPE's Transport configuration. Set `use-zstd: false`.
+5. Restart Nukkit and WaterdogPE to load their configuration changes.
 
 ## Build and tests
 
-Requirements: JDK 17 or newer. The plugin compiles against the published Cloudburst Nukkit `1.0-SNAPSHOT` API from OpenCollab snapshots; Nukkit classes are not bundled in the plugin jar.
+Requirements: JDK 17 or newer. The plugin compiles against the published Cloudburst Nukkit `1.0-SNAPSHOT` API. Nukkit is a compile-time dependency and is not bundled in the plugin JAR.
 
 ```powershell
 .\gradlew.bat --no-daemon clean test jar
 ```
 
-The tests cover Transport v2 handshake key agreement and rejection, direction/replay protections, encrypted forwarding, and the frame size limit. A live Waterdog-to-Nukkit login and gameplay test is still required for each release candidate.
+The tests cover handshake agreement and rejection, direction and replay checks, encrypted forwarding and frame limits, forwarded login metadata, and Nukkit batch decoding.
+
+## Validation
+
+- The plugin builds against the Nukkit API and the isolated Nukkit server starts with the Transport TCP listener.
+- A live WaterdogPE connection completed the encrypted handshake and created a Nukkit player session.
+- Movement, attack or interaction, and an inventory transaction were confirmed in game through WaterdogPE.
 
 ## Releases
 
-GitHub Actions runs tests and builds the jar on pushes and pull requests to `main`. A `vX.Y.Z` tag triggers a release build; the workflow checks that the tag matches both `build.gradle.kts` and `plugin.yml`, then attaches the actual plugin jar to the GitHub release.
+GitHub Actions runs the tests and builds the plugin JAR on pushes and pull requests to `main`. Pushing a `vX.Y.Z` tag triggers a release build; the workflow checks the tag against `build.gradle.kts` and `plugin.yml`, then attaches the built plugin JAR to the GitHub release.
