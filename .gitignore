@@ -1,0 +1,10 @@
+/.gradle/
+/build/
+/out/
+/logs/
+/worlds/
+server.properties
+identity.pem
+discovery-cache.json
+openid-cache.json
+*.iml

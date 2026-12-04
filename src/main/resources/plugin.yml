@@ -1,0 +1,7 @@
+name: SouhiTransport
+main: souhi.transport.nk.TransportPlugin
+version: "1.0.0"
+api: ["1.1.0"]
+load: STARTUP
+author: souhi
+description: Transport v2 TCP backend for Nukkit

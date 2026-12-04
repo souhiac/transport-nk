@@ -1,0 +1,29 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Verify tag matches declared versions
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' build.gradle.kts)"
+          plugin_version="$(sed -n 's/^version: *//p' src/main/resources/plugin.yml | tr -d '"' | xargs)"
+          test -n "$version"
+          test "$version" = "$plugin_version"
+          test "${GITHUB_REF_NAME}" = "v${version}"
+      - run: ./gradlew --no-daemon clean test jar
+      - name: Publish plugin artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" build/libs/transport-nk-*.jar --generate-notes --verify-tag

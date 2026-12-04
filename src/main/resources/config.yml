@@ -1,0 +1,11 @@
+# Set this to the existing secret-key from Waterdog's Transport plugin config.
+# The plugin refuses to start without it and never generates or logs a key.
+secret-key: ""
+bind-address: "127.0.0.1"
+port: 19140
+# Maximum Transport frame size (1024 - 2097152).
+max-frame-bytes: 2097152
+handshake-timeout-seconds: 5
+tcp-no-delay: true
+# The proxy is the only supported Bedrock entry point for this backend.
+disable-native-network: true
