@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /** Registered with Network#registerInterface; creates Players on the Nukkit tick. */
 public final class TransportInterface implements AdvancedSourceInterface {
@@ -187,6 +188,24 @@ public final class TransportInterface implements AdvancedSourceInterface {
     @Override
     public void setNetwork(Network network) {
         this.network = network;
+    }
+
+    /**
+     * Installs one extension registry on this listener only. Call the returned
+     * removal action on the server thread when disabling the companion.
+     */
+    public Runnable registerPackets(Map<Integer, Supplier<? extends TransportPacket>> factories) {
+        if (!this.server.isPrimaryThread() || this.network != this.server.getNetwork()) {
+            throw new IllegalStateException("Transport requires an unmodified listener on the server thread");
+        }
+        Network previous = this.network;
+        Network installed = new TransportNetwork(this.server, previous, factories);
+        this.network = installed;
+        return () -> {
+            if (this.network == installed) {
+                this.network = previous;
+            }
+        };
     }
 
     @Override

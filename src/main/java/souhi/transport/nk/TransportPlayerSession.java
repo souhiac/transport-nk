@@ -2,6 +2,7 @@ package souhi.transport.nk;
 
 import cn.nukkit.Player;
 import cn.nukkit.Server;
+import cn.nukkit.event.server.DataPacketReceiveEvent;
 import cn.nukkit.network.CompressionProvider;
 import cn.nukkit.network.protocol.BatchPacket;
 import cn.nukkit.network.protocol.DataPacket;
@@ -174,7 +175,13 @@ public final class TransportPlayerSession extends SimpleChannelInboundHandler<By
                 return;
             }
             try {
-                this.player.handleDataPacket(packet);
+                if (packet instanceof TransportPacket) {
+                    if (this.player.isOnline() && this.player.spawned) {
+                        this.player.getServer().getPluginManager().callEvent(new DataPacketReceiveEvent(this.player, packet));
+                    }
+                } else {
+                    this.player.handleDataPacket(packet);
+                }
             } catch (Throwable e) {
                 this.source.logError("An error occurred whilst handling " + packet.getClass().getSimpleName()
                     + " for " + this.player.getName(), e);

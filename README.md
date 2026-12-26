@@ -6,6 +6,14 @@
 
 ## Architecture
 
+The optional Souhi-NK companion for classic Nukkit requires a Transport build
+with `TransportInterface.registerPackets`. This hook adds full-width packet IDs
+on the authenticated TCP listener only. Nukkit still parses each batch, checks
+its limits and handles all native packets. Private frames reach the receive
+event on the server thread after login and spawn. Removing the registration
+restores the original decoder. Other network interfaces keep their original
+packet pool.
+
 ```mermaid
 flowchart LR
     C[Bedrock client] --> W[WaterdogPE<br/>transport-wd]
